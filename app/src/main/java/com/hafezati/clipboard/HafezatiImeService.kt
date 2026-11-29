@@ -6,7 +6,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
-import android.view.inputmethod.InputConnection
+import android.content.ClipboardManager
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -23,6 +27,23 @@ class HafezatiImeService : InputMethodService() {
     private lateinit var keyboardRoot: LinearLayout
     private lateinit var snippetsRow: LinearLayout
     private lateinit var languageButton: Button
+    private var captureAllowed = true
+    private val clipboard by lazy {
+        getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+    }
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (captureAllowed) {
+            runCatching {
+                if (clipboard.hasPrimaryClip()) {
+                    val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                    if (!text.isNullOrBlank()) {
+                        NotesDB(this).save(text)
+                        Handler(Looper.getMainLooper()).post { refreshSnippets() }
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCreateInputView(): View {
         keyboardRoot = LinearLayout(this).apply {
@@ -71,9 +92,33 @@ class HafezatiImeService : InputMethodService() {
         return keyboardRoot
     }
 
-    override fun onStartInputView(info: android.view.inputmethod.EditorInfo?, restarting: Boolean) {
+    override fun onStartInput(info: EditorInfo, restarting: Boolean) {
+        super.onStartInput(info, restarting)
+        captureAllowed = !isPasswordField(info.inputType)
+    }
+
+    override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        clipboard.addPrimaryClipChangedListener(clipboardListener)
         if (::keyboardRoot.isInitialized) refreshSnippets()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        runCatching { clipboard.removePrimaryClipChangedListener(clipboardListener) }
+        super.onFinishInputView(finishingInput)
+    }
+
+    private fun isPasswordField(inputType: Int): Boolean {
+        val inputClass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        val textPassword = inputClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        )
+        val numberPassword = inputClass == InputType.TYPE_CLASS_NUMBER &&
+            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        return textPassword || numberPassword
     }
 
     private fun renderKeys() {
